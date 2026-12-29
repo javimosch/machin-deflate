@@ -1,0 +1,49 @@
+// bits.src — LSB-first bit writer for deflate streams (package globals;
+// emission is single-threaded by design).
+
+var bw_buf = 0
+var bw_pos = 0
+var bw_bit = 0
+var bw_cnt = 0
+
+func bw_init(p) {
+    bw_buf = p
+    bw_pos = 0
+    bw_bit = 0
+    bw_cnt = 0
+}
+
+// bw_write puts the low nbits of val into the stream, LSB-first.
+func bw_write(val, nbits) {
+    bw_bit = bw_bit | (val << bw_cnt)
+    bw_cnt = bw_cnt + nbits
+    for bw_cnt >= 8 {
+        poke_u8(bw_buf, bw_pos, bw_bit & 255)
+        bw_pos = bw_pos + 1
+        bw_bit = ushr(bw_bit, 8)
+        bw_cnt = bw_cnt - 8
+    }
+}
+
+// bw_writecode writes a Huffman code: deflate stores Huffman codes
+// MSB-first (opposite of extra bits).
+func bw_writecode(code, nbits) {
+    rev := 0
+    i := 0
+    for i < nbits {
+        rev = rev | (((ushr(code, i)) & 1) << (nbits - 1 - i))
+        i = i + 1
+    }
+    bw_write(rev, nbits)
+}
+
+func bw_finish() {
+    for bw_cnt > 0 {
+        poke_u8(bw_buf, bw_pos, bw_bit & 255)
+        bw_pos = bw_pos + 1
+        bw_bit = ushr(bw_bit, 8)
+        bw_cnt = bw_cnt - 8
+        if bw_cnt < 0 { bw_cnt = 0 }
+    }
+    return bw_pos
+}

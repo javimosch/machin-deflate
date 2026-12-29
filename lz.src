@@ -1,0 +1,97 @@
+// lz.src — LZ77 tokenization with hash chains and lazy matching.
+// Token packing into an i64 array:
+//   literal: v = byte (0..255)
+//   match:   v = (1 << 62) | ((dist - 1) << 8) | (len - 3)
+//     len 3..258 fits 8 bits; dist 1..32768 fits 15 bits.
+
+func lz_hash4(inb, i) {
+    v := peek_u8(inb, i) | (peek_u8(inb, i + 1) << 8) | (peek_u8(inb, i + 2) << 16)
+    h := (v * 2654435761) & 4294967295
+    return ushr(h, 17) // 15 bits -> 32768 buckets
+}
+
+// lz_best finds the longest match at pos within [lo, hi): walks the hash
+// chain up to maxchain steps, window 32768. Returns (len, dist).
+func lz_best(inb, pos, hi, head, prev, maxchain) (bestlen, bestdist) {
+    bestlen = 0
+    bestdist = 0
+    h := lz_hash4(inb, pos)
+    cand := peek_i32(head, h * 4)
+    chain := 0
+    limit := pos - 32768
+    if limit < 0 { limit = 0 }
+    maxlen := hi - pos
+    if maxlen > 258 { maxlen = 258 }
+    for cand >= limit && chain < maxchain {
+        if cand < pos {
+            // quick reject: compare byte at current bestlen first
+            if bestlen == 0 || peek_u8(inb, cand + bestlen) == peek_u8(inb, pos + bestlen) {
+                l := 0
+                for l < maxlen && peek_u8(inb, cand + l) == peek_u8(inb, pos + l) {
+                    l = l + 1
+                }
+                if l > bestlen {
+                    bestlen = l
+                    bestdist = pos - cand
+                    if l >= maxlen { break }
+                }
+            }
+        }
+        cand = peek_i32(prev, (cand % 32768) * 4)
+        chain = chain + 1
+    }
+    return bestlen, bestdist
+}
+
+// lz_insert adds pos to the hash chains.
+func lz_insert(inb, pos, head, prev) {
+    h := lz_hash4(inb, pos)
+    poke_i32(prev, (pos % 32768) * 4, peek_i32(head, h * 4))
+    poke_i32(head, h * 4, pos)
+}
+
+// lz_tokenize scans [lo, hi) of inb and writes packed tokens into tokarr
+// (raw i64 memory). Returns token count. prev/head are owned by the caller
+// worker (one pair per worker — never shared across threads).
+func lz_tokenize(inb, lo, hi, tokarr, head, prev) {
+    ntokens := 0
+    pos := lo
+    for pos < hi {
+        if hi - pos < 4 {
+            poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+            ntokens = ntokens + 1
+            pos = pos + 1
+            continue
+        }
+        mlen, mdist := lz_best(inb, pos, hi, head, prev, 128)
+        lz_insert(inb, pos, head, prev)
+        if mlen >= 3 && mlen < 258 && hi - pos > 5 {
+            ml2, md2 := lz_best(inb, pos + 1, hi, head, prev, 128)
+            if ml2 > mlen {
+                // lazy: the match improves one byte later — emit a literal
+                poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+                ntokens = ntokens + 1
+                pos = pos + 1
+                continue
+            }
+        }
+        if mlen >= 3 {
+            v := (1 << 62) | ((mdist - 1) << 8) | (mlen - 3)
+            poke_i32(tokarr, ntokens * 8, v)
+            ntokens = ntokens + 1
+            end := pos + mlen
+            pos = pos + 1
+            for pos < end {
+                if hi - pos >= 4 {
+                    lz_insert(inb, pos, head, prev)
+                }
+                pos = pos + 1
+            }
+            continue
+        }
+        poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+        ntokens = ntokens + 1
+        pos = pos + 1
+    }
+    return ntokens
+}
