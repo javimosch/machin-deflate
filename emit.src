@@ -67,6 +67,26 @@ func rle_scan(seq, nseq, rsym, rval, clfreq) {
     return n
 }
 
+// revcodes bit-reverses every code in place (they were canonical/MSB-first);
+// emission can then use plain LSB-first bw_write with no per-token reversal.
+func revcodes(codes, lens, n) {
+    i := 0
+    for i < n {
+        c := peek_i32(codes, i * 4)
+        l := peek_i32(lens, i * 4)
+        if l > 0 {
+            rev := 0
+            j := 0
+            for j < l {
+                rev = rev | ((ushr(c, j) & 1) << (l - 1 - j))
+                j = j + 1
+            }
+            poke_i32(codes, i * 4, rev)
+        }
+        i = i + 1
+    }
+}
+
 // write_block writes the complete dynamic block: header + tokens.
 // litlen_len/litlen_code cover 286 symbols, dist_len/dist_code 30.
 // Tokens are read from tokarrs/counts in order.
@@ -134,6 +154,9 @@ func write_block(tokarrs, counts, litlen_len, litlen_code, dist_len, dist_code, 
         if s == 18 { bw_write(v, 7) }
         i = i + 1
     }
+    // pre-reverse litlen/dist codes so the token loop can use bw_write
+    revcodes(litlen_code, litlen_len, 286)
+    revcodes(dist_code, dist_len, 30)
     // tokens
     w := 0
     for w < len(tokarrs) {
@@ -147,21 +170,21 @@ func write_block(tokarrs, counts, litlen_len, litlen_code, dist_len, dist_code, 
                 lm := (tok & 255) + 3
                 dist := (ushr(tok, 8) & 32767) + 1
                 lc := find_lcode(lm, lb)
-                bw_writecode(peek_i32(litlen_code, (257 + lc) * 4), peek_i32(litlen_len, (257 + lc) * 4))
+                bw_write(peek_i32(litlen_code, (257 + lc) * 4), peek_i32(litlen_len, (257 + lc) * 4))
                 eb := peek_i32(le, lc * 4)
                 if eb > 0 { bw_write(lm - peek_i32(lb, lc * 4), eb) }
                 dc := find_dcode(dist, db)
-                bw_writecode(peek_i32(dist_code, dc * 4), peek_i32(dist_len, dc * 4))
+                bw_write(peek_i32(dist_code, dc * 4), peek_i32(dist_len, dc * 4))
                 eb = peek_i32(de, dc * 4)
                 if eb > 0 { bw_write(dist - peek_i32(db, dc * 4), eb) }
             } else {
-                bw_writecode(peek_i32(litlen_code, tok * 4), peek_i32(litlen_len, tok * 4))
+                bw_write(peek_i32(litlen_code, tok * 4), peek_i32(litlen_len, tok * 4))
             }
             t = t + 1
         }
         w = w + 1
     }
     // end of block
-    bw_writecode(peek_i32(litlen_code, 256 * 4), peek_i32(litlen_len, 256 * 4))
+    bw_write(peek_i32(litlen_code, 256 * 4), peek_i32(litlen_len, 256 * 4))
     return bw_finish()
 }

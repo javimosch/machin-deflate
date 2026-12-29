@@ -20,8 +20,9 @@ func filltable(csv) {
     return t
 }
 
-// lzworker tokenizes its byte range and reports through the results channel.
-func lzworker(inb, lo, hi, tokarr, idx, done) {
+// lzworker tokenizes its byte range, tallies litlen/dist frequencies into
+// lf/df (raw i32 mem owned by the caller), and reports through done.
+func lzworker(inb, lo, hi, tokarr, idx, done, lf, df, lb, db) {
     head := alloc(32768 * 4)
     prev := alloc(32768 * 4)
     i := 0
@@ -31,7 +32,22 @@ func lzworker(inb, lo, hi, tokarr, idx, done) {
         i = i + 1
     }
     n := lz_tokenize(inb, lo, hi, tokarr, head, prev)
-    done <- n
+    t := 0
+    for t < n {
+        tok := peek_i64(tokarr, t * 8)
+        if tok >= 4611686018427387904 {
+            lm := (tok & 255) + 3
+            dist := (ushr(tok, 8) & 32767) + 1
+            lc := find_lcode(lm, lb)
+            poke_i32(lf, (257 + lc) * 4, peek_i32(lf, (257 + lc) * 4) + 1)
+            dc := find_dcode(dist, db)
+            poke_i32(df, dc * 4, peek_i32(df, dc * 4) + 1)
+        } else {
+            poke_i32(lf, tok * 4, peek_i32(lf, tok * 4) + 1)
+        }
+        t = t + 1
+    }
+    done <- (idx << 32) | n
 }
 
 // find_lcode maps a match length 3..258 to its code index 0..28.
@@ -72,6 +88,8 @@ func main() {
     step := (insz + nw - 1) / nw
     tokarrs := []int{}
     counts := []int{}
+    lfs := []int{}
+    dfs := []int{}
     done := make(chan int)
     spawned := 0
     wi := 0
@@ -83,7 +101,11 @@ func main() {
         tokarr := alloc((hi - lo) * 8 + 16)
         tokarrs = append(tokarrs, tokarr)
         counts = append(counts, 0)
-        go lzworker(inb, lo, hi, tokarr, wi, done)
+        lf := alloc(4 * 286)
+        df := alloc(4 * 30)
+        lfs = append(lfs, lf)
+        dfs = append(dfs, df)
+        go lzworker(inb, lo, hi, tokarr, wi, done, lf, df, lb, db)
         spawned = spawned + 1
         wi = wi + 1
     }
@@ -97,7 +119,7 @@ func main() {
         got = got + 1
     }
 
-    // aggregate frequencies over every token in order
+    // merge per-worker frequency tables
     litfreq := alloc(4 * 286)
     distfreq := alloc(4 * 30)
     i := 0
@@ -105,28 +127,29 @@ func main() {
     i = 0
     for i < 30 { poke_i32(distfreq, i * 4, 0); i = i + 1 }
     w := 0
-    for w < len(tokarrs) {
-        arr := tokarrs[w]
-        cnt := counts[w]
-        t := 0
-        for t < cnt {
-            tok := peek_i64(arr, t * 8)
-            if tok >= 4611686018427387904 {
-                lm := (tok & 255) + 3
-                dist := (ushr(tok, 8) & 32767) + 1
-                lc := find_lcode(lm, lb)
-                poke_i32(litfreq, (257 + lc) * 4, peek_i32(litfreq, (257 + lc) * 4) + 1)
-                dc := find_dcode(dist, db)
-                poke_i32(distfreq, dc * 4, peek_i32(distfreq, dc * 4) + 1)
-            } else {
-                poke_i32(litfreq, tok * 4, peek_i32(litfreq, tok * 4) + 1)
-            }
-            t = t + 1
+    for w < len(lfs) {
+        lf := lfs[w]
+        df := dfs[w]
+        i = 0
+        for i < 286 {
+            poke_i32(litfreq, i * 4, peek_i32(litfreq, i * 4) + peek_i32(lf, i * 4))
+            i = i + 1
+        }
+        i = 0
+        for i < 30 {
+            poke_i32(distfreq, i * 4, peek_i32(distfreq, i * 4) + peek_i32(df, i * 4))
+            i = i + 1
         }
         w = w + 1
     }
     // end-of-block symbol
     poke_i32(litfreq, 256 * 4, peek_i32(litfreq, 256 * 4) + 1)
+    sumf := 0
+    i = 0
+    for i < 286 { sumf = sumf + peek_i32(litfreq, i * 4); i = i + 1 }
+    ntok := 0
+    w = 0
+    for w < len(counts) { ntok = ntok + counts[w]; w = w + 1 }
     // deflate needs at least one distance code; if none, fake one
     anyd := 0
     i = 0
@@ -138,6 +161,9 @@ func main() {
     dist_len := alloc(4 * 30)
     dist_code := alloc(4 * 30)
     huff_lengths(litfreq, 286, litlen_len, 15)
+    nz := 0
+    i = 0
+    for i < 286 { if peek_i32(litlen_len, i * 4) > 0 { nz = nz + 1 }; i = i + 1 }
     huff_canon(litlen_len, 286, litlen_code)
     huff_lengths(distfreq, 30, dist_len, 15)
     huff_canon(dist_len, 30, dist_code)

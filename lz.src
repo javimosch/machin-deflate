@@ -58,7 +58,7 @@ func lz_tokenize(inb, lo, hi, tokarr, head, prev) {
     pos := lo
     for pos < hi {
         if hi - pos < 4 {
-            poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+            poke_i64(tokarr, ntokens * 8, peek_u8(inb, pos))
             ntokens = ntokens + 1
             pos = pos + 1
             continue
@@ -69,7 +69,7 @@ func lz_tokenize(inb, lo, hi, tokarr, head, prev) {
             ml2, md2 := lz_best(inb, pos + 1, hi, head, prev, 128)
             if ml2 > mlen {
                 // lazy: the match improves one byte later — emit a literal
-                poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+                poke_i64(tokarr, ntokens * 8, peek_u8(inb, pos))
                 ntokens = ntokens + 1
                 pos = pos + 1
                 continue
@@ -77,7 +77,7 @@ func lz_tokenize(inb, lo, hi, tokarr, head, prev) {
         }
         if mlen >= 3 {
             v := (1 << 62) | ((mdist - 1) << 8) | (mlen - 3)
-            poke_i32(tokarr, ntokens * 8, v)
+            poke_i64(tokarr, ntokens * 8, v)
             ntokens = ntokens + 1
             end := pos + mlen
             pos = pos + 1
@@ -89,7 +89,7 @@ func lz_tokenize(inb, lo, hi, tokarr, head, prev) {
             }
             continue
         }
-        poke_i32(tokarr, ntokens * 8, peek_u8(inb, pos))
+        poke_i64(tokarr, ntokens * 8, peek_u8(inb, pos))
         ntokens = ntokens + 1
         pos = pos + 1
     }
